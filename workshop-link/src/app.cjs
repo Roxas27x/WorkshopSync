@@ -33,13 +33,14 @@ const {AppUpdates}=require('./app-updates.cjs');
 const updateConfig=require('./update-config.json');
 const brand=require('./brand-config.json');
 const appIcon=path.join(__dirname,'assets','workshopsync.png');
+const windowsAppId='com.workshoplink.companion';
 const startupArgs=['--start-in-tray'];
 const canStartWithWindows=process.platform==='win32'&&app.isPackaged;
 const installerUrl=brand.websiteUrl;
 const serviceConfig=require('./service-config.json');
 // Preserve the protected-storage identity and existing profile through the visible rebrand.
 app.setName('Workshop Link');
-if(process.platform==='win32')app.setAppUserModelId('com.workshoplink.companion');
+if(process.platform==='win32')app.setAppUserModelId(windowsAppId);
 app.setPath('userData',process.env.WORKSHOP_LINK_TEST_DATA||path.join(app.getPath('appData'),'Workshop Link'));
 app.setPath('sessionData',app.getPath('userData'));
 let tray,quitting=false,showRequested=false;
@@ -51,8 +52,9 @@ function game(value){const g=state.games.find(g=>g.id===gameId(value)&&g.worksho
 function ensureGame(value,name){const gid=gameId(value);let g=state.games.find(x=>x.id===gid);if(!g){g={...newGame(gid,name),lastPlayedAt:localPlayHistory[gid]||null};state.games.push(g);}return g;}
 function startupEnabled(){
  if(!canStartWithWindows)return false;
- const settings=app.getLoginItemSettings({args:startupArgs});
- return settings.openAtLogin&&settings.executableWillLaunchAtLogin;
+ // Electron can omit Windows startup arguments when reading the Run entry.
+ const settings=app.getLoginItemSettings();
+ return settings.launchItems.some(item=>item.name===windowsAppId&&item.scope==='user'&&item.enabled);
 }
 function showMain(){
  showRequested=true;
@@ -288,7 +290,7 @@ async function action(type,p={}){
  }
  if(type==='startWithWindows'){
   if(!canStartWithWindows)throw new Error('Install WorkshopSync to start it with Windows.');
-  app.setLoginItemSettings({openAtLogin:p.value===true,args:startupArgs});
+  app.setLoginItemSettings({name:windowsAppId,openAtLogin:p.value===true,args:startupArgs});
   emit();return snapshot();
  }
  if(type==='copyInstallerLink'){clipboard.writeText(installerUrl);return{url:installerUrl};}
