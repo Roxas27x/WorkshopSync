@@ -31,6 +31,7 @@ connectSharing(state);
 state.gameSort='played';games[0].lastPlayedAt=Date.now()-86400000;games[1].lastPlayedAt=Date.now()-2*86400000;
 state.sharedGameStats=[{appid:'108600',itemCount:3,friendCount:2,expiresAt:Date.now()+86400000},{appid:'294100',itemCount:8,friendCount:1,expiresAt:Date.now()+86400000}];
 state.steamWebAuthorized=true;
+Object.assign(state,{closeToTray:true,canCloseToTray:true,startWithWindows:false,canStartWithWindows:true});
 state.appearance=Themes.normalize();
 const now=Date.now(),friendSource=[{kind:'friend',id:FRIEND,name:'Workshop Friend',mode:'curated'}];
 games[0].itemHistory={
@@ -78,10 +79,21 @@ contextBridge.exposeInMainWorld('workshop',{
    else if(type==='openModLink')state.lastOpenedModLink=p.url;
    else if(type==='workshopSearch'){state.workshopRequests||=[];state.workshopRequests.push({...p});await new Promise(r=>setTimeout(r,p.query==='slow'||p.game==='294100'&&!p.query?250:10));data={appid:p.game,query:p.query,sort:p.sort,tag:p.tag||'',categoryGroups:[{name:'Types',tags:(p.game==='108600'?['Map','Mod','Skin']:['Scenario','Building']).map(value=>({value,label:value}))}],page:p.page,pages:2,total:31,rows:[{id:p.page===2?'772':'771',appid:p.game,title:'Workshop result '+p.query,description:'A sample Workshop mod.',image:'',subscribers:100,type:0},...Array.from({length:p.page===2?14:15},(_,i)=>({id:String(8000+p.page*100+i),appid:p.game,title:'Additional Workshop result '+(i+1),description:'A sample Workshop mod.',image:'',subscribers:90-i,type:0}))]};}
    else if(type==='workshopInstall'){Blacklist.allow(g,p.ids);if(p.privacy==='shared'&&(!g.shareSubscriptions||g.sharingAudience.mode==='private'))throw Error('Sharing is off');Privacy.set(g,p.ids,p.privacy==='private');for(const id of p.ids)if(!g.subscribedIds.includes(id)){g.subscribedIds.push(id);g.subscriptions.push({id,appid:g.id,title:'Workshop result',type:0});}state.lastWorkshopInstall={privacy:p.privacy,ids:p.ids};data={requested:1};}
+   else if(type==='closeToTray'||type==='startWithWindows')state[type]=p.value===true;
    else if(type==='appearance')state.appearance=Themes.normalize(p);
    else if(type==='gameSort')state.gameSort=p.value;
    else if(type==='toggle'){if(p.value&&!state.steamWebAuthorized)throw Object.assign(new Error('Authorize downloads first.'),{code:'STEAM_WEB_AUTH_REQUIRED'});g.sync=p.value;}
    else if(type==='reviewActivity'){state.unreviewedMods=0;for(const g of games)g.activityReviewedAt=Date.now();}
+   else if(type==='qaFriendUnavailable'){
+    const f=state.friends.find(friend=>friend.id===SECOND),game=games[0];
+    if(p.value){
+     f.lastSharedGames=['108600'];f.companionAvailable=false;f.previousGames=f.games;f.games=[];
+     game.following.push({id:SECOND,mode:'subscriptions'});
+    }else{
+     f.companionAvailable=true;f.games=f.previousGames;delete f.previousGames;
+     game.following=game.following.filter(follow=>follow.id!==SECOND);
+    }
+   }
    else if(type==='qaDisconnect'){state.connected=false;state.relay.connected=false;}
    else if(type==='connect'){state.relay.pending=true;state.connection={phase:'waiting'};setTimeout(()=>{state.connected=true;state.relay.connected=true;state.relay.pending=false;state.steamWebAuthorized=false;state.connection={phase:'connected'};for(const listener of listeners)listener(structuredClone(state));},150);}
    else if(type==='qaAuthorize')state.steamWebAuthorized=true;

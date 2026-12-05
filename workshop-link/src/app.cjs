@@ -1,11 +1,11 @@
-const {app,BrowserWindow,ipcMain,session,dialog,Menu,safeStorage,clipboard,shell}=require('electron');
+const {app,BrowserWindow,ipcMain,session,dialog,Menu,Tray,autoUpdater:nativeAutoUpdater,safeStorage,clipboard,shell}=require('electron');
 const fs=require('node:fs/promises'),path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {parseInput,id,gameId,eligible}=require('./core.cjs');
 const {Steam,scanLibraries,resolveLibraryRoot,delay}=require('./steam.cjs');
 const {SteamRenewal}=require('./steam-renewal.cjs');
 const {ownSubscriptions,ownFriends}=require('./community.cjs');
-const {refreshFriendRoster}=require('./friend-sharing.cjs');
+const {refreshFriendRoster,readFollowedLists}=require('./friend-sharing.cjs');
 const {storeInfo,gameIcon,visibleGames,confirmedWorkshop}=require('./catalog.cjs');
 const {newGame,migrate,resetAccount,applySharingDefaults,connectSharing,disconnectSharing}=require('./state.cjs');
 const {Relay,origin}=require('./relay.cjs');
@@ -33,6 +33,8 @@ const {AppUpdates}=require('./app-updates.cjs');
 const updateConfig=require('./update-config.json');
 const brand=require('./brand-config.json');
 const appIcon=path.join(__dirname,'assets','workshopsync.png');
+const startupArgs=['--start-in-tray'];
+const canStartWithWindows=process.platform==='win32'&&app.isPackaged;
 const installerUrl=brand.websiteUrl;
 const serviceConfig=require('./service-config.json');
 // Preserve the protected-storage identity and existing profile through the visible rebrand.
@@ -40,15 +42,44 @@ app.setName('Workshop Link');
 if(process.platform==='win32')app.setAppUserModelId('com.workshoplink.companion');
 app.setPath('userData',process.env.WORKSHOP_LINK_TEST_DATA||path.join(app.getPath('appData'),'Workshop Link'));
 app.setPath('sessionData',app.getPath('userData'));
+let tray,quitting=false,showRequested=false;
 let localPlayHistory={},state,steam,renewal,relay,updates,main,steamWindow,installBatch=null,steamAccount=null,steamWebAccount=null,connectionError='',busy=false,tickDue=false,saving=Promise.resolve(),scanAt=0,polling=false;
 const file=()=>path.join(app.getPath('userData'),'lists.json');
 function save(){const value=JSON.stringify(state,null,2);saving=saving.catch(()=>{}).then(async()=>{await fs.mkdir(path.dirname(file()),{recursive:true});await fs.writeFile(file()+'.tmp',value);await fs.rename(file()+'.tmp',file());});return saving;}
 function log(message,kind='info',details={}){state.log=AppLog.append(state.log,{message,kind,at:new Date().toISOString(),...details});}
 function game(value){const g=state.games.find(g=>g.id===gameId(value)&&g.workshop);if(!g)throw new Error('Choose a Workshop-enabled game.');return g;}
 function ensureGame(value,name){const gid=gameId(value);let g=state.games.find(x=>x.id===gid);if(!g){g={...newGame(gid,name),lastPlayedAt:localPlayHistory[gid]||null};state.games.push(g);}return g;}
+function startupEnabled(){
+ if(!canStartWithWindows)return false;
+ const settings=app.getLoginItemSettings({args:startupArgs});
+ return settings.openAtLogin&&settings.executableWillLaunchAtLogin;
+}
+function showMain(){
+ showRequested=true;
+ if(!main||main.isDestroyed())return;
+ if(main.isMinimized())main.restore();
+ main.show();
+ main.focus();
+}
+function setupTray(){
+ if(process.platform!=='win32')return;
+ try{
+  tray=new Tray(path.join(__dirname,'assets','workshopsync.ico'));
+  tray.setToolTip('WorkshopSync');
+  tray.setContextMenu(Menu.buildFromTemplate([
+   {label:'Open WorkshopSync',click:showMain},
+   {type:'separator'},
+   {label:'Quit WorkshopSync',click:()=>app.quit()}
+  ]));
+  tray.on('double-click',showMain);
+ }catch{
+  tray?.destroy();
+  tray=null;
+ }
+}
 function snapshot(){
  const linked=!!(steamAccount&&relay.verified&&relay.token&&relay.steamid===steamAccount);
- return {...state,installBatch:installBatch?{...installBatch}:null,games:visibleGames(state.games).map(g=>steamAccount?g:{...g,lastPlayedAt:null,subscriptions:[],subscribedIds:[],friendSnapshots:{},itemHistory:{},items:g.items.map(({addedBy,...item})=>item)}),sharedGameStats:linked?state.sharedGameStats:[],modActivity:steamAccount?state.modActivity:[],unreviewedMods:steamAccount?pendingFriendItems(state):0,friends:steamAccount?state.friends:[],connected:!!steamAccount,steamAccount,steamRenewal:renewal?.snapshot(steamAccount)||{enabled:false,configured:false,status:"off"},steamWebAuthorized:!!steamAccount&&steamWebAccount===steamAccount,connection:{phase:relay.pending?'waiting':linked?'connected':'idle',error:connectionError},busy,relay:{...state.relay,connected:linked,pending:!!relay.pending},appUpdates:updates?.snapshot()||{},appVersion:app.getVersion(),installerUrl,version:5};
+ return {...state,canCloseToTray:!!tray,canStartWithWindows,startWithWindows:startupEnabled(),installBatch:installBatch?{...installBatch}:null,games:visibleGames(state.games).map(g=>steamAccount?g:{...g,lastPlayedAt:null,subscriptions:[],subscribedIds:[],friendSnapshots:{},itemHistory:{},items:g.items.map(({addedBy,...item})=>item)}),sharedGameStats:linked?state.sharedGameStats:[],modActivity:steamAccount?state.modActivity:[],unreviewedMods:steamAccount?pendingFriendItems(state):0,friends:state.account?state.friends:[],connected:!!steamAccount,steamAccount,steamRenewal:renewal?.snapshot(steamAccount||state.account)||{enabled:false,configured:false,status:"off"},steamWebAuthorized:!!steamAccount&&steamWebAccount===steamAccount,connection:{phase:relay.pending?'waiting':linked?'connected':relay.expired?'expired':'idle',error:relay.expired?'WorkshopSync friend sharing expired. Reconnect in your browser.':connectionError||relay.persistenceWarning||''},busy,relay:{...state.relay,connected:linked,pending:!!relay.pending},appUpdates:updates?.snapshot()||{},appVersion:app.getVersion(),installerUrl,version:5};
 }
 function emit(){if(main&&!main.isDestroyed())main.webContents.send('state',snapshot());}
 async function account(){
@@ -137,9 +168,23 @@ async function requireCommunity(options){
  try{await steam.ensureAuthorized(expected,options);assertSameAccount(expected,steamAccount);steamWebAccount=expected;}
  catch(error){if(error.code==='STEAM_WEB_AUTH_REQUIRED')steamWebAccount=null;throw error;}
 }
+async function verifySharingSession(){
+ if(!relay.token||relay.verified||relay.expired||relay.pending)return;
+ try{await relay.verifyIdentity();connectionError='';}
+ catch(error){connectionError=error.message;}
+}
+async function restoreConnections(){
+ await verifySharingSession();
+ await account();
+ if(!steamWebAccount&&state.account){
+  // The saved account is only a hint for renewal. Steam must still verify it.
+  await renewal.renew(steamAccount||state.account,{force:true});
+  await account();
+ }
+}
 async function beginConnection(){
  connectionError='';
- if(relay.token&&!relay.verified){try{await relay.verifyIdentity();}catch(error){if(error.status===401)await relay.forget();else throw error;}}
+ if(relay.token&&!relay.verified&&!relay.expired){try{await relay.verifyIdentity();}catch(error){if(error.status!==401)throw error;}}
  await account();if(relay.verified&&relay.steamid===steamAccount){emit();return;}
  const url=relay.pending&&relay.pending.expires>Date.now()?relay.pending.loginUrl:await relay.begin(steamAccount||state.account||null);
  const target=new URL(url);if(target.origin!==origin(relay.url)||target.pathname!=='/auth/steam')throw new Error('Invalid Steam confirmation destination.');
@@ -178,7 +223,7 @@ async function refreshGameFriends(g,{refreshSteamFriends=false}={}){
  }catch(error){g.friendItemsError=error.message;throw error;}finally{state.progress='';}
 }
 async function updateService({refreshSteamFriends=false}={}){
- const auth=await account();if(!auth||!relay.token||relay.steamid!==auth.steamid)throw new Error('Connect companion friend sharing first.');
+ const auth=await account();if(!auth||!relay.verified||relay.steamid!==auth.steamid)throw new Error('Connect companion friend sharing first.');
  connectSharing(state);
  const registered=await refreshFriendRoster(state,{readFriends:()=>ownFriends(steam,auth.steamid),request:(...args)=>relay.request(...args),refreshSteamFriends});
  const lookup=new Map(registered.friends.map(friend=>[friend.steamid,friend]));
@@ -217,13 +262,18 @@ async function subscribe(g,rows,{automatic=false,reviewedIds=null}={}){
 }
 async function syncGame(g,{manualReview=false}={}){
  if(!g.sync&&!manualReview)throw new Error('Enable synchronization for this game first.');const all=ModLists.automatic(g);
- for(const followed of [...g.following]){try{const snap=await refreshPeer(g,followed.id);all.push(...(followed.mode==='subscriptions'?snap.subscriptions:followed.listId?(snap.namedLists?.find(list=>list.id===followed.listId)?.items||[]):snap.curated).map(row=>({...row,installSources:[{...sourcesFor(state,followed.id,followed.mode)[0],...(followed.listId?{listId:followed.listId,listName:snap.namedLists?.find(list=>list.id===followed.listId)?.name||'Shared list'}:{})}]})));}catch(error){if(error.status===403||error.status===404){g.following=g.following.filter(f=>!(f.id===followed.id&&f.mode===followed.mode&&f.listId===followed.listId));log('A followed friend list is no longer shared.','warning',{category:'sharing',game:g.id});}else throw error;}}
+ for(const {follow,snapshot} of await readFollowedLists(g,refreshPeer)){
+  const named=snapshot.namedLists?.find(list=>list.id===follow.listId);
+  const rows=follow.mode==='subscriptions'?snapshot.subscriptions:follow.listId?(named?.items||[]):snapshot.curated;
+  const source={...sourcesFor(state,follow.id,follow.mode)[0],...(follow.listId?{listId:follow.listId,listName:named?.name||'Shared list'}:{})};
+  all.push(...rows.map(row=>({...row,installSources:[source]})));
+ }
  g.pendingReviewIds=(g.pendingReviewIds||[]).filter(pid=>!Blacklist.has(g,pid)&&!g.subscribedIds.includes(pid)&&all.some(row=>row.id===pid));const candidates=manualReview?all.filter(row=>(g.pendingReviewIds||[]).includes(row.id)):all;if(candidates.length)await subscribe(g,candidates,{automatic:!manualReview});else if(manualReview)g.pendingReviewIds=[];else log('No items in this game’s list or followed lists.');
 }
 function resumeTick(){if(tickDue&&!busy){tickDue=false;setTimeout(()=>tick(),0);}}
 async function tick(){
  if(busy){tickDue=true;return;}busy=true;emit();
- try{await scan({quiet:true});if(steamWebAccount===steamAccount&&state.games.some(g=>g.blacklistNeedsVerification))await refreshWeb();if(relay.token&&relay.steamid===steamAccount){await updateService();for(const g of visibleGames(state.games).filter(g=>g.sync))await syncGame(g);}else for(const g of visibleGames(state.games).filter(g=>g.sync&&ModLists.automatic(g).length))await subscribe(g,ModLists.automatic(g),{automatic:true});await save();}
+ try{await restoreConnections();await scan({quiet:true});if(steamWebAccount===steamAccount&&state.games.some(g=>g.blacklistNeedsVerification))await refreshWeb();if(relay.verified&&relay.steamid===steamAccount){await updateService();for(const g of visibleGames(state.games).filter(g=>g.sync))await syncGame(g);}else for(const g of visibleGames(state.games).filter(g=>g.sync&&ModLists.automatic(g).length))await subscribe(g,ModLists.automatic(g),{automatic:true});await save();}
  catch(e){log(e.message,'error');}finally{state.progress='';busy=false;emit();resumeTick();}
 }
 async function action(type,p={}){
@@ -232,13 +282,22 @@ async function action(type,p={}){
  if(type==='reviewActivity'){const reviewed=p.game?[game(p.game)]:state.games;for(const g of reviewed)g.activityReviewedAt=Date.now();await save();emit();return snapshot();}
  if(type==='gameSort'){if(!GameLibrary.sorts.includes(p.value))throw new Error('Choose a valid game sort.');state.gameSort=p.value;await save();emit();return snapshot();}
  if(type==='appearance'){if(!Themes.palettes.some(theme=>theme.id===p.palette)||!Themes.modes.includes(p.mode))throw new Error('Choose a valid appearance.');state.appearance=Themes.normalize(p);await save();emit();return snapshot();}
+ if(type==='closeToTray'){
+  state.closeToTray=p.value===true;
+  await save();emit();return snapshot();
+ }
+ if(type==='startWithWindows'){
+  if(!canStartWithWindows)throw new Error('Install WorkshopSync to start it with Windows.');
+  app.setLoginItemSettings({openAtLogin:p.value===true,args:startupArgs});
+  emit();return snapshot();
+ }
  if(type==='copyInstallerLink'){clipboard.writeText(installerUrl);return{url:installerUrl};}
  if(type==='login'){await beginConnection();return snapshot();}
  if(type==='authorizeSteam'){openSteam();return;}
  if(type==='startSteamRenewal'){await account();if(!steamAccount)throw new Error('Connect Steam & friends before enabling Keep me signed in.');return renewal.start(steamAccount);}
  if(type==='cancelSteamRenewal'){renewal.cancel();return renewal.snapshot(steamAccount);}
  if(type==='disableSteamRenewal'){await renewal.disable();emit();return snapshot();}
- if(type==='retrySteamRenewal'){await account();await renewal.renew(steamAccount,{force:true,retryNow:true});await account();emit();return renewal.snapshot(steamAccount);}
+ if(type==='retrySteamRenewal'){await account();const expected=steamAccount||state.account;await renewal.renew(expected,{force:true,retryNow:true});await account();emit();return renewal.snapshot(expected);}
  if(type==='cancelConnection'){relay.pending=null;connectionError='';emit();return snapshot();}
  if(type==='itemDetails')return workshopDetails.get(id(p.id));
  if(type==='openItemPage'){await shell.openExternal('https://steamcommunity.com/sharedfiles/filedetails/?id='+id(p.id));return;}
@@ -306,8 +365,12 @@ async function action(type,p={}){
   else if(type==='listShare'){const g=game(p.game),list=ModLists.get(g,p.listId),audience=ModLists.validateAudience(p.audience,state.friends);if(audience.mode!=='private'&&(!g.shareList||g.sharingAudience.mode==='private'))throw new Error('Enable list sharing in this game’s Sharing menu first.');list.audience=audience;if(audience.mode!=='private'){g.shareList=true;g.sharingConfigured=true;}await updateService();}
   else if(type==='followFriends'){
    const g=game(p.game);if(!['subscriptions','curated'].includes(p.mode)||!Array.isArray(p.friendIds)||p.friendIds.length>2000||p.friendIds.some(pid=>!/^765\d{14}$/.test(pid)))throw new Error('Choose valid connected friends.');
-   await refreshGameFriends(g);for(const pid of p.friendIds){const friend=FriendItems.compatible(state.friends,g.id).find(f=>f.id===pid);if(!friend||!FriendItems.shares(friend,g.id,p.mode)||p.sourceList&&(p.sourceList.friendId!==pid||!g.friendSnapshots[pid]?.namedLists?.some(list=>list.id===p.sourceList.listId)))throw new Error('A friend or list is no longer shared. Refresh and choose again.');}
-   g.following=g.following.filter(f=>p.sourceList?!(f.id===p.sourceList.friendId&&f.mode===p.mode&&f.listId===p.sourceList.listId):f.mode!==p.mode||f.listId);
+   const matches=follow=>follow.mode===p.mode&&(p.sourceList?follow.id===p.sourceList.friendId&&follow.listId===p.sourceList.listId:!follow.listId);
+   const existing=new Set(g.following.filter(matches).map(follow=>follow.id));
+   const additions=p.friendIds.filter(pid=>!existing.has(pid));
+   if(additions.length)await refreshGameFriends(g);
+   for(const pid of additions){const friend=FriendItems.compatible(state.friends,g.id).find(f=>f.id===pid);if(!friend||!FriendItems.shares(friend,g.id,p.mode)||p.sourceList&&(p.sourceList.friendId!==pid||!g.friendSnapshots[pid]?.namedLists?.some(list=>list.id===p.sourceList.listId)))throw new Error('A friend or list is no longer shared. Refresh and choose again.');}
+   g.following=g.following.filter(f=>!matches(f));
    for(const pid of [...new Set(p.friendIds)])g.following.push({id:pid,mode:p.mode,...(p.sourceList?{listId:p.sourceList.listId}:{})});
   }
   else if(type==='sync')await syncGame(game(p.game));
@@ -323,7 +386,12 @@ async function action(type,p={}){
   else if(type==='peer')result=await refreshPeer(game(p.game),p.id);
   else if(type==='follow'){
    const g=game(p.game);if(!['curated','subscriptions'].includes(p.mode)||!/^765\d{14}$/.test(p.id))throw new Error('Invalid friend list selection.');
-   if(p.value===true){await refreshPeer(g,p.id);g.following=g.following.filter(x=>!(x.id===p.id&&x.mode===p.mode&&!x.listId));g.following.push({id:p.id,mode:p.mode});}else g.following=g.following.filter(x=>x.id!==p.id);
+   const matches=follow=>follow.id===p.id&&follow.mode===p.mode&&!follow.listId;
+   if(p.value===true&&!g.following.some(matches)){
+    const share=await refreshPeer(g,p.id);
+    if(!(p.mode==='subscriptions'?share.shareSubscriptions:share.shareList))throw new Error('This friend is not sharing that list right now.');
+    g.following.push({id:p.id,mode:p.mode});
+   }else if(p.value!==true)g.following=g.following.filter(follow=>!matches(follow));
   }
   else if(type==='server'){
    const url=origin(p.url.trim());if((relay.token||relay.pending)&&url!==relay.url)throw new Error('Disconnect friend sharing before changing sync servers.');const previous=relay.url;relay.url=url;
@@ -352,26 +420,35 @@ async function action(type,p={}){
  }finally{state.progress='';busy=false;emit();resumeTick();}
 }
 if(!app.requestSingleInstanceLock())app.quit();else{
- app.on('second-instance',()=>{if(main){if(main.isMinimized())main.restore();main.show();main.focus();}});
+ app.on('second-instance',(_event,args)=>{if(!args.includes(startupArgs[0]))showMain();});
+ app.on('before-quit',()=>{quitting=true;});
+ nativeAutoUpdater.on('before-quit-for-update',()=>{quitting=true;});
  app.whenReady().then(async()=>{
   let old;try{old=JSON.parse(await fs.readFile(file(),'utf8'));if(![1,2,3,4,5].includes(old.version)||!Array.isArray(old.games))throw new Error('Unsupported saved state.');if(old.version===1)await fs.copyFile(file(),file()+'.v1-backup');if(old.version===2&&!await fs.access(file()+'.v2-backup').then(()=>true,()=>false))await fs.copyFile(file(),file()+'.v2-backup');}catch(e){if(e.code!=='ENOENT'&&old)throw e;}
   if(old?.version===3&&!await fs.access(file()+'.v3-backup').then(()=>true,()=>false))await fs.copyFile(file(),file()+'.v3-backup');
   if(old?.version===4&&!await fs.access(file()+'.v4-backup').then(()=>true,()=>false))await fs.copyFile(file(),file()+'.v4-backup');
   state=migrate(old,serviceConfig.url);
-  steam=new Steam(session.fromPartition('persist:steam'));relay=new Relay(state.relay.url,{file:path.join(app.getPath('userData'),'companion-session.json'),safeStorage});await relay.load();if(relay.token)try{await relay.verifyIdentity();}catch(error){connectionError=error.message;}
+  steam=new Steam(session.fromPartition('persist:steam'));relay=new Relay(state.relay.url,{file:path.join(app.getPath('userData'),'companion-session.json'),safeStorage});await relay.load();
   renewal=new SteamRenewal({file:path.join(app.getPath('userData'),'steam-renewal.json'),storage:safeStorage,cookies:steam.ses.cookies,userAgent:steam.ses.getUserAgent(),verify:async expected=>{steam.authorization=null;await steam.ensureAuthorized(expected,{fresh:true,allowRenew:false});}});steam.renewal=renewal;renewal.on('state',emit);renewal.on('problem',problem=>{log(problem.message,'warning',{category:'sharing'});save().catch(()=>{});});renewal.on('connected',()=>account().then(emit).catch(()=>{}));
   const {autoUpdater}=require('electron-updater');
   const installed=app.isPackaged&&await fs.access(path.join(process.resourcesPath,'app-update.yml')).then(()=>true,()=>false);
   updates=new AppUpdates({currentVersion:app.getVersion(),config:updateConfig,nativeUpdater:autoUpdater,installed});updates.on('state',emit);
   steam.ses.setPermissionRequestHandler((_w,_p,callback)=>callback(false));steam.ses.setPermissionCheckHandler(()=>false);steam.ses.on('will-download',e=>e.preventDefault());
   main=new BrowserWindow({title:'WorkshopSync',icon:appIcon,width:1420,height:940,minWidth:1000,minHeight:690,backgroundColor:'#0d1119',show:false,webPreferences:{preload:path.join(__dirname,'preload.cjs'),nodeIntegration:false,contextIsolation:true,sandbox:true}});Menu.setApplicationMenu(null);
+  setupTray();
+  main.on('close',event=>{
+   if(quitting||!tray||!state.closeToTray)return;
+   event.preventDefault();
+   main.hide();
+  });
+  main.on('session-end',()=>{quitting=true;});
   const appUrl=pathToFileURL(path.join(__dirname,'index.html')).href;
   main.webContents.on('will-navigate',e=>e.preventDefault());main.webContents.setWindowOpenHandler(()=>({action:'deny'}));
   ipcMain.handle('action',async(event,type,payload)=>{
    if(event.sender!==main.webContents||event.senderFrame!==main.webContents.mainFrame||event.senderFrame.url!==appUrl)throw new Error('Untrusted request.');if(typeof type!=='string'||JSON.stringify(payload||{}).length>300000)throw new Error('Invalid request.');
    try{return{ok:true,data:await action(type,payload)};}catch(e){if(e.code==='MOD_REVIEW_REQUIRED'){await save();emit();return{ok:false,error:e.message,code:e.code,review:e.review};}const needsAuth=['STEAM_WEB_AUTH_REQUIRED','STEAM_IDENTITY_REQUIRED'].includes(e.code);log(e.message,needsAuth?'info':'error',{category:needsAuth?'sharing':undefined});await save();emit();return{ok:false,error:e.message,code:e.code};}
   });
-  await main.loadURL(appUrl);main.show();busy=true;emit();try{await account();if(steamAccount)try{await requireCommunity();}catch(error){log(error.message,error.code==='STEAM_WEB_AUTH_REQUIRED'?'info':'warning',{category:'sharing'});}await scan();if(relay.token&&relay.steamid===steamAccount){await updateService();}}catch(e){log(e.message,'error');}finally{busy=false;emit();}
+  await main.loadURL(appUrl);if(showRequested||!tray||!process.argv.includes(startupArgs[0]))showMain();busy=true;emit();try{await restoreConnections();if(steamAccount)try{await requireCommunity();}catch(error){log(error.message,error.code==='STEAM_WEB_AUTH_REQUIRED'?'info':'warning',{category:'sharing'});}await scan();if(relay.verified&&relay.steamid===steamAccount){await updateService();}}catch(e){log(e.message,'error');}finally{busy=false;emit();}
   setTimeout(()=>updates.check().catch(()=>{}),5000);setInterval(()=>updates.check().catch(()=>{}),60*60000);
   setInterval(tick,60000);
   setInterval(async()=>{if(polling||!relay.pending||busy)return;polling=true;busy=true;emit();try{const peer=await relay.poll();if(peer){await account();connectSharing(state);connectionError='';log('Steam and friend sharing connected. Workshop games are shared by default; downloads remain opt-in.','success');await scan({quiet:true});await updateService({refreshSteamFriends:true});await save();}}catch(e){connectionError=e.message;relay.pending=null;log(e.message,'error');}finally{polling=false;busy=false;emit();}},2500);

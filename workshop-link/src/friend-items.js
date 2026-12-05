@@ -1,7 +1,7 @@
 const FriendItems=(()=>{
  const availability=typeof module!=='undefined'?require('./availability.js'):WorkshopAvailability;
- function compatible(friends,appid){return friends.filter(f=>f.companion&&f.games?.some(g=>g.appid===appid));}
- function shares(friend,appid,mode){const g=friend.games?.find(g=>g.appid===appid);if(!g)return false;const flag=g[mode==='subscriptions'?'share_subscriptions':'share_list'];return flag===undefined||flag===true||flag===1;}
+ function compatible(friends,appid){return friends.filter(f=>f.companion&&f.companionAvailable!==false&&f.games?.some(g=>g.appid===appid));}
+ function shares(friend,appid,mode){if(!friend||friend.companionAvailable===false)return false;const g=friend.games?.find(g=>g.appid===appid);if(!g)return false;const flag=g[mode==='subscriptions'?'share_subscriptions':'share_list'];return flag===undefined||flag===true||flag===1;}
  function merged(game,friends,{peer='all',peers,sourceList=null,mode='subscriptions',now=Date.now()}={}){
   if(!['subscriptions','curated'].includes(mode))throw new Error('Choose a valid friend list type.');const items=new Map();
   for(const friend of compatible(friends,game.id)){

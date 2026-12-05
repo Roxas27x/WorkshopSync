@@ -6,18 +6,18 @@ function origin(raw){
  return u.origin;
 }
 class Relay{
- constructor(url,{file,safeStorage,fetcher=fetch}){this.url=url;this.file=file;this.safeStorage=safeStorage;this.fetcher=fetcher;this.token=null;this.steamid=null;this.pending=null;this.verified=false;}
+ constructor(url,{file,safeStorage,fetcher=fetch}){this.url=url;this.file=file;this.safeStorage=safeStorage;this.fetcher=fetcher;this.token=null;this.steamid=null;this.pending=null;this.verified=false;this.expired=false;}
  async load(){
   try{const record=JSON.parse(await fs.readFile(this.file,'utf8'));if(record.url!==this.url||!this.safeStorage.isEncryptionAvailable())return;const token=this.safeStorage.decryptString(Buffer.from(record.secret,'base64'));if(!/^[a-f0-9]{64}$/.test(token))return;this.token=token;this.steamid=record.steamid;}catch{}
  }
- async forget(){this.token=null;this.steamid=null;this.pending=null;this.verified=false;try{await fs.unlink(this.file);}catch(e){if(e.code!=='ENOENT')throw e;}}
- async verifyIdentity(){if(!this.token)return null;this.verified=false;const result=await this.request('/v1/me');if(!/^765\d{14}$/.test(result.steamid||''))throw new Error('The sync service did not return a valid Steam identity.');this.steamid=result.steamid;this.verified=true;return this.steamid;}
+ async forget(){this.token=null;this.steamid=null;this.pending=null;this.verified=false;this.expired=false;this.persistenceWarning='';try{await fs.unlink(this.file);}catch(e){if(e.code!=='ENOENT')throw e;}}
+ async verifyIdentity(){if(!this.token)return null;this.verified=false;const result=await this.request('/v1/me');if(!/^765\d{14}$/.test(result.steamid||''))throw new Error('The sync service did not return a valid Steam identity.');this.steamid=result.steamid;this.verified=true;this.expired=false;return this.steamid;}
  async request(path,{method='GET',body,token=this.token}={}){
   if(!this.url)throw new Error('Friend sharing is not connected to a sync server yet. Set its URL in Settings.');
   const base=origin(this.url);let response;
   try{response=await this.fetcher(base+path,{method,redirect:'error',signal:AbortSignal.timeout(20000),headers:{...(token?{Authorization:'Bearer '+token}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});}catch{throw new Error('Could not reach the companion sync service. Check its URL and internet connection.');}
   let data;try{data=await response.json();}catch{throw new Error('This URL did not return a companion sync service response.');}
-  if(!response.ok){if(response.status===401&&token===this.token)this.verified=false;const error=new Error(data.error||`Sync service returned HTTP ${response.status}.`);error.status=response.status;throw error;}
+  if(!response.ok){if(response.status===401&&token&&token===this.token){this.verified=false;this.expired=true;}const error=new Error(data.error||`Sync service returned HTTP ${response.status}.`);error.status=response.status;throw error;}
   return data;
  }
  async begin(steamid=null){
@@ -33,8 +33,16 @@ class Relay{
   if(this.pending!==p)return null;
   if(result.status!=='connected')return null;
   if(!/^765\d{14}$/.test(result.steamid||'')||(p.steamid&&result.steamid!==p.steamid))throw new Error('The service connected a different Steam account.');
-  this.token=p.token;this.steamid=result.steamid;this.pending=null;this.verified=true;
-  if(this.safeStorage.isEncryptionAvailable())await fs.writeFile(this.file,JSON.stringify({url:this.url,steamid:this.steamid,secret:this.safeStorage.encryptString(this.token).toString('base64')}));
+  const canSave=this.safeStorage.isEncryptionAvailable();
+  if(canSave){
+   const record={url:this.url,steamid:result.steamid,secret:this.safeStorage.encryptString(p.token).toString('base64')};
+   await fs.writeFile(this.file+'.tmp',JSON.stringify(record),{mode:0o600});
+   if(this.pending!==p){await fs.rm(this.file+'.tmp',{force:true});return null;}
+   await fs.rename(this.file+'.tmp',this.file);
+   if(this.pending!==p){await fs.rm(this.file,{force:true});return null;}
+  }
+  this.token=p.token;this.steamid=result.steamid;this.pending=null;this.verified=true;this.expired=false;
+  this.persistenceWarning=canSave?'':'Windows could not save friend sign-in on this PC. You may need to reconnect after restarting.';
   return this.steamid;
  }
 }

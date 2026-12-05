@@ -58,11 +58,16 @@ app.whenReady().then(async()=>{
  await check('document.querySelector(".palette-choice.current").dataset.id==="ocean"&&document.querySelector("#appearance-mode").value==="light"','Reopening Settings retains the selected appearance');
  await fs.writeFile(path.resolve(__dirname,'../../ui-artifacts/utility-ocean-settings.png'),(await win.webContents.capturePage()).toPNG());
 
- await check('document.querySelector("#dialog-title").textContent==="Settings"&&document.querySelectorAll(".settings-nav button").length===4','Player settings has four clear sections');
- for(const page of ['account','library','updates','appearance']){
+ await check('document.querySelector("#dialog-title").textContent==="Settings"&&document.querySelectorAll(".settings-nav button").length===5','Player settings includes startup and tray controls');
+ for(const page of ['account','app','library','updates','appearance']){
   await run('document.querySelector("[data-action=settingsPage][data-id='+page+']").click()');await wait();
   await check('!document.querySelector("[data-action=publisherPrepare],[data-action=publisherPublish],#server-url,#release-notes,[data-action=saveServer]")&&!document.querySelector(".modal").textContent.includes("Publish an app update")','Every settings section excludes publishing and server configuration, including for a publisher account');
  }
+ await run('document.querySelector("[data-action=settingsPage][data-id=app]").click()');
+ await check('document.querySelector("#close-to-tray").checked&&!document.querySelector("#start-with-windows").checked','Close to tray is on by default and starting with Windows is opt-in');
+ await run('document.querySelector("#start-with-windows").click();document.querySelector("#close-to-tray").click()');await wait();
+ await run('document.querySelector("[data-action=settingsPage][data-id=appearance]").click();document.querySelector("[data-action=settingsPage][data-id=app]").click()');
+ await check('document.querySelector("#start-with-windows").checked&&!document.querySelector("#close-to-tray").checked','Startup and tray preferences survive reopening the settings section');
  await run('document.querySelector("[data-action=settingsPage][data-id=account]").click()');await wait();
  await check('document.querySelector("#settings-content").textContent.includes("Workshop installs")&&document.querySelector("[data-action=settingsConnection]")&&document.querySelector("[data-action=confirmDisconnect]")','Steam and friend connection controls are grouped together');
  await check('!document.querySelector("[data-action=keepSteam]").checked','Remembering Steam credentials is an explicit opt-in');
@@ -113,6 +118,11 @@ app.whenReady().then(async()=>{
  await check('document.querySelector("#dialog-title").textContent==="Alex Companion"&&document.querySelector("[data-action=browseFriend]").textContent.includes("Project Zomboid")','A connected friend opens their shared games');
  await run('document.querySelector("[data-action=browseFriend]").click()');await wait();
  await check('document.querySelector("#peer-select").value==="76561198000000003"&&document.querySelector("[data-action=toggle]").getAttribute("aria-checked")==="false"','Browsing a sidebar friend selects their mods without enabling automatic sync');
+ await run('window.workshop.action("qaFriendUnavailable",{value:true})');await wait();
+ await check('document.querySelector("#peer-select").value==="76561198000000003"&&document.querySelector("[data-action=follow]").getAttribute("aria-checked")==="true"&&document.querySelector("#friends-sidebar").textContent.includes("Sharing unavailable")&&document.querySelector("[data-action=installFriendMods]").disabled','An unavailable friend stays selected and followed, with stale installs disabled');
+ await run('document.querySelector("[data-action=chooseFollowFriends]").click()');
+ await check('Array.from(document.querySelectorAll("[data-pick-friend]")).some(e=>e.dataset.pickFriend==="76561198000000003"&&e.checked)','The group editor keeps the unavailable friend selected');
+ await run('document.querySelector("[data-action=close]").click();window.workshop.action("qaFriendUnavailable",{value:false})');await wait();
  await run('Array.from(document.querySelectorAll(".game-nav")).find(e=>e.dataset.id==="108600").click();document.querySelector("[data-action=tab][data-id=subscriptions]").click()');
  await run('document.querySelector("#friends-toggle").click()');
  await check('document.querySelector("#friends-sidebar").hidden','The friends sidebar can be collapsed');

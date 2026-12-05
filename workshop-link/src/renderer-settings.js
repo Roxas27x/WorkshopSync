@@ -1,4 +1,4 @@
-const settingsPages=[['appearance','Appearance'],['account','Steam & friends'],['library','Library & backups'],['updates','Updates & about']];
+const settingsPages=[['appearance','Appearance'],['app','Startup & tray'],['account','Steam & friends'],['library','Library & backups'],['updates','Updates & about']];
 let settingsPage='appearance',settingsStatusKey='';
 function showSettings(page='appearance'){
  settingsPage=settingsPages.some(([id])=>id===page)?page:'appearance';
@@ -6,8 +6,14 @@ function showSettings(page='appearance'){
  $('.modal').classList.add('player-settings');renderSettingsPage();
 }
 function accountSettings(){
- const sharing=state.relay.connected,downloads=state.steamWebAuthorized;
- return `<h3>Steam & friends</h3><p class="settings-intro">Manage your Steam connection and sharing with friends.</p><div class="settings-status-list"><div><span>Steam account</span><strong>${state.connected?'Connected':'Not connected'}</strong></div><div><span>Friend sharing</span><strong>${sharing?'Connected':'Not connected'}</strong></div><div><span>Workshop installs</span><strong>${downloads?'Ready':state.connected?'Needs Steam permission':'Connect Steam first'}</strong></div></div><div class="settings-actions"><button class="primary" data-action="settingsConnection">${state.connected&&sharing?'Manage connection':'Connect Steam & friends'}</button>${state.connected?`<button data-action="downloadPermission">${downloads?'About Steam permissions':'Enable Workshop installs'}</button>`:''}</div>${steamRenewalSettings()}<p class="hint">Choose what friends can see with <strong>Sharing</strong> in each game. Use each game’s <strong>Auto-sync</strong> switch to control automatic installs.</p>${sharing?'<div class="settings-row"><div><strong>Pause friend sharing</strong><p>Disconnect this app from friends and remove your shared lists.</p></div><button data-action="confirmDisconnect">Disconnect sharing</button></div>':''}${state.connected?'<div class="settings-row"><div><strong>Sign out on this PC</strong><p>Disconnect Steam and friends on this PC. Your mod lists stay saved.</p></div><button data-action="confirmLogout">Sign out</button></div>':''}`;
+ const sharing=state.relay.connected,downloads=state.steamWebAuthorized,expired=state.connection?.phase==='expired';
+ return `<h3>Steam & friends</h3><p class="settings-intro">Manage your Steam connection and sharing with friends.</p><div class="settings-status-list"><div><span>Steam account</span><strong>${state.connected?'Connected':'Not connected'}</strong></div><div><span>Friend sharing</span><strong>${sharing?'Connected':expired?'Sign-in expired':'Not connected'}</strong></div><div><span>Workshop installs</span><strong>${downloads?'Ready':state.connected?'Needs Steam permission':'Connect Steam first'}</strong></div></div><div class="settings-actions"><button class="primary" data-action="settingsConnection">${state.connected&&sharing?'Manage connection':'Connect Steam & friends'}</button>${state.connected?`<button data-action="downloadPermission">${downloads?'About Steam permissions':'Enable Workshop installs'}</button>`:''}</div>${state.connection?.error?`<p role="status">${esc(state.connection.error)}</p>`:''}${steamRenewalSettings()}<p class="hint">Choose what friends can see with <strong>Sharing</strong> in each game. Use each game’s <strong>Auto-sync</strong> switch to control automatic installs.</p>${sharing?'<div class="settings-row"><div><strong>Pause friend sharing</strong><p>Disconnect this app from friends and remove your shared lists.</p></div><button data-action="confirmDisconnect">Disconnect sharing</button></div>':''}${state.connected?'<div class="settings-row"><div><strong>Sign out on this PC</strong><p>Disconnect Steam and friends on this PC. Your mod lists stay saved.</p></div><button data-action="confirmLogout">Sign out</button></div>':''}`;
+}
+function appSettings(){
+ return `<h3>Startup & tray</h3><section class="settings-group">
+  <label class="checkline"><input type="checkbox" id="close-to-tray" ${state.closeToTray!==false?'checked':''} ${state.canCloseToTray?'':'disabled'}><span><strong>Close to the system tray</strong><br>Keep WorkshopSync running when you close the window. Use Quit from the tray menu to exit.</span></label>
+  ${state.canStartWithWindows?`<label class="checkline"><input type="checkbox" id="start-with-windows" ${state.startWithWindows?'checked':''}><span><strong>Start with Windows</strong><br>Open WorkshopSync in the tray when you sign in to Windows.</span></label>`:''}
+ </section>`;
 }
 function librarySettings(){
  const roots=state.detectedRoots||[];
@@ -21,12 +27,12 @@ function updatesPanel(){
 function renderSettingsPage(){
  const content=$('#settings-content');if(!content)return;
  for(const button of document.querySelectorAll('.settings-nav button')){const active=button.dataset.id===settingsPage;button.classList.toggle('current',active);if(active)button.setAttribute('aria-current','page');else button.removeAttribute('aria-current');}
- content.dataset.settingsPage=settingsPage;content.innerHTML=settingsPage==='appearance'?appearanceSettings():settingsPage==='account'?accountSettings():settingsPage==='library'?librarySettings():updatesPanel();
+ content.dataset.settingsPage=settingsPage;content.innerHTML=settingsPage==='appearance'?appearanceSettings():settingsPage==='account'?accountSettings():settingsPage==='library'?librarySettings():settingsPage==='app'?appSettings():updatesPanel();
  content.scrollTop=0;settingsStatusKey='';applyAppearance();
 }
 function refreshSettingsStatus(){
  const content=$('#settings-content');if(!content||!['updates','account'].includes(settingsPage))return;
- const key=JSON.stringify(settingsPage==='updates'?state.appUpdates:[state.connected,state.relay.connected,state.steamWebAuthorized,state.steamRenewal]);if(key===settingsStatusKey)return;
+ const key=JSON.stringify(settingsPage==='updates'?state.appUpdates:[state.connected,state.relay.connected,state.steamWebAuthorized,state.steamRenewal,state.connection]);if(key===settingsStatusKey)return;
  settingsStatusKey=key;const focused=document.activeElement?.dataset.action,scroll=content.scrollTop;
  content.innerHTML=settingsPage==='updates'?updatesPanel():accountSettings();content.scrollTop=scroll;
  if(focused)content.querySelector(`[data-action="${focused}"]:not(:disabled)`)?.focus({preventScroll:true});
