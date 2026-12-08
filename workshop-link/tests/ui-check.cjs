@@ -155,6 +155,11 @@ app.whenReady().then(async()=>{
  await check('document.querySelector("#away-count").textContent==="0"&&document.querySelector("#main").textContent.includes("No new friend additions")','Mark reviewed clears the away badge and current review');
  await run('document.querySelector("[data-action=tab][data-id=subscriptions]").click()');
  await check('document.querySelector(".install-meta").textContent.includes("estimate")','Older folder dates are clearly estimates');
+ await run('document.querySelector("[data-action=sortDate]").click()');
+ await check('Array.from(document.querySelectorAll(".row"),row=>row.dataset.selectRow).join(",")==="2169435993,2710538886,2613146550"&&document.querySelector(".column-date").getAttribute("aria-sort")==="descending"&&document.activeElement.dataset.action==="sortDate"','The date heading sorts newest first, puts missing dates last, and retains keyboard focus');
+ await run('document.querySelector("[data-action=sortDate]").click()');
+ await check('Array.from(document.querySelectorAll(".row"),row=>row.dataset.selectRow).join(",")==="2710538886,2169435993,2613146550"&&document.querySelector(".column-date").getAttribute("aria-sort")==="ascending"&&document.querySelector("#sort").value==="dateOldest"','A second click shows oldest first and keeps the sort menu in sync');
+ await run('document.querySelector("#sort").value="name";document.querySelector("#sort").dispatchEvent(new Event("change",{bubbles:true}))');
  await run('document.querySelector("[data-action=itemHistory]").click()');
  await check('document.querySelector(".modal").textContent.includes("Unknown / outside companion")','Old downloads do not get invented attribution');
  await run('document.querySelector("[data-action=close]").click()');
